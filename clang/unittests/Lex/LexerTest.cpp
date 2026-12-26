@@ -1150,16 +1150,18 @@ TEST_F(LexerTest, UnicodeOperatorExcludedCodePointEndsAnIdentifier) {
   // The assertion is the *length* of the leading identifier -- one byte, "a".
   // Absorbing the excluded code point would give a single identifier spelled
   // "a−b" (or "a−b"), which is what happened before U05 and what
-  // -dump-tokens cannot show.  LexTokensUntilEOF stops at the tok::unknown, so
-  // one token back is exactly the outcome being asserted.
+  // -dump-tokens cannot show.  LexTokensUntilEOF used to stop at the
+  // tok::unknown and now stops only at tok::eof, so the excluded code point
+  // and the identifier after it come back too, as a token each.
   for (StringRef Source :
        {"a \xE2\x88\x92 b", "a\xE2\x88\x92 b", "a \xE2\x88\x92\x62",
         "a\xE2\x88\x92\x62", "a \\u2212 b", "a\\u2212b",
         "a\\N{MINUS SIGN}b"}) {
-    std::vector<Token> Toks = Lex(Source);
-    ASSERT_EQ(1u, Toks.size()) << Source;
-    EXPECT_TRUE(Toks[0].is(tok::identifier)) << Source;
+    std::vector<Token> Toks =
+        CheckLex(Source, {tok::identifier, tok::unknown, tok::identifier});
+    ASSERT_EQ(3u, Toks.size()) << Source;
     EXPECT_EQ(1u, Toks[0].getLength()) << Source;
+    EXPECT_EQ(1u, Toks[2].getLength()) << Source;
     ResetPP();
   }
 }
