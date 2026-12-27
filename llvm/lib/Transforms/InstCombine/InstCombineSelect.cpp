@@ -1060,6 +1060,10 @@ static Instruction *foldSelectZeroOrFixedOp(SelectInst &SI,
                           : (FalseValI->getOperand(1) == Y ? 1 : 2),
                       FrY);
   }
+  // Drop poison-generating annotations (e.g. range) on calls, but preserve
+  // flags on mul/idiv since 0*y cannot overflow and 0/y remains exact.
+  if (isa<CallBase>(FalseValI))
+    FalseValI->dropPoisonGeneratingAnnotations();
   return IC.replaceInstUsesWith(SI, FalseValI);
 }
 
@@ -1602,6 +1606,24 @@ static Value *foldSelectCttzCtlz(ICmpInst *ICI, Value *TrueVal, Value *FalseVal,
   return nullptr;
 }
 
+/// SPF can match patterns like:
+/// (X <u C1) ? C1 : UMIN(X, C2) ==> UMAX(UMIN(X, C2), C1)
+/// However, if the UMIN has poison-generating annotations, the result may
+/// be more poisonous, because the poison is propagated unconditionally after
+/// the transform. Drop annotations in this case.
+/// FIXME: This is something of a hack that relies on details of patterns
+// supported by SPF.
+static void dropPoisonGeneratingAnnotationsForSPFCanonicalization(Value *Cond,
+                                                                  Value *LHS,
+                                                                  Value *RHS) {
+  if (!impliesPoison(LHS, Cond))
+    if (auto *I = dyn_cast<Instruction>(LHS))
+      I->dropPoisonGeneratingAnnotations();
+  if (!impliesPoison(RHS, Cond))
+    if (auto *I = dyn_cast<Instruction>(RHS))
+      I->dropPoisonGeneratingAnnotations();
+}
+
 static Value *canonicalizeSPF(ICmpInst &Cmp, Value *TrueVal, Value *FalseVal,
                               InstCombinerImpl &IC) {
   Value *LHS, *RHS;
@@ -1631,6 +1653,7 @@ static Value *canonicalizeSPF(ICmpInst &Cmp, Value *TrueVal, Value *FalseVal,
 
   if (SelectPatternResult::isMinOrMax(SPF)) {
     Intrinsic::ID IntrinsicID = getMinMaxIntrinsic(SPF);
+    dropPoisonGeneratingAnnotationsForSPFCanonicalization(&Cmp, LHS, RHS);
     return IC.Builder.CreateBinaryIntrinsic(IntrinsicID, LHS, RHS);
   }
 
@@ -4930,9 +4953,11 @@ Instruction *InstCombinerImpl::visitSelectInst(SelectInst &SI) {
         CmpInst::Predicate MinMaxPred = getMinMaxPred(SPF, SPR.Ordered);
 
         Value *Cmp;
-        if (CmpInst::isIntPredicate(MinMaxPred))
+        if (CmpInst::isIntPredicate(MinMaxPred)) {
+          dropPoisonGeneratingAnnotationsForSPFCanonicalization(CondVal, LHS,
+                                                                RHS);
           Cmp = Builder.CreateICmp(MinMaxPred, LHS, RHS);
-        else
+        } else
           Cmp = Builder.CreateFCmpFMF(MinMaxPred, LHS, RHS,
                                       cast<Instruction>(SI.getCondition()));
 
@@ -5306,12 +5331,18 @@ Instruction *InstCombinerImpl::visitSelectInst(SelectInst &SI) {
 
   Value *MaskedLoadPtr;
   if (match(TrueVal, m_OneUse(m_MaskedLoad(m_Value(MaskedLoadPtr),
-                                           m_Specific(CondVal), m_Value()))))
-    return replaceInstUsesWith(
-        SI, Builder.CreateMaskedLoad(
-                TrueVal->getType(), MaskedLoadPtr,
-                cast<IntrinsicInst>(TrueVal)->getParamAlign(0).valueOrOne(),
-                CondVal, FalseVal));
+                                           m_Specific(CondVal), m_Value())))) {
+    auto *LoadInst = cast<IntrinsicInst>(TrueVal);
+    // Keep the load at its original position to avoid crossing writes. The new
+    // passthrough must therefore be available there.
+    if (DT.dominates(FalseVal, LoadInst)) {
+      Builder.SetInsertPoint(LoadInst);
+      Instruction *In = Builder.CreateMaskedLoad(
+          TrueVal->getType(), MaskedLoadPtr,
+          LoadInst->getParamAlign(0).valueOrOne(), CondVal, FalseVal);
+      return replaceInstUsesWith(SI, In);
+    }
+  }
 
   // Canonicalize sign function ashr pattern: select (icmp slt X, 1), ashr X,
   // bitwidth-1, 1 -> scmp(X, 0)

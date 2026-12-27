@@ -267,7 +267,9 @@ Improvements to C++20 Modules support
 
 - Fixed handling of relative paths in prebuilt module files
 
-- Added a ``--skip-preamble-build`` command-line option
+- Clangd's preamble optimization is skipped for translation units
+  that use modules. (The two features have buggy interactions, and
+  modules independently provide much of the same performance benefit.)
 
 - Support different modules with the same name in a project
 
@@ -319,6 +321,11 @@ Improvements to clang-tidy
 - :program:`clang-tidy` will no longer exit immediately if the only enabled
   checks are `clang-diagnostic-*` ones. This allows using
   :program:`clang-tidy` purely as a frontend to Clang's builtin warnings.
+
+- On Windows, :program:`clang-tidy` will now better match mixes of forwards and
+  backwards slashes when using the `--line-filter` option. This also improves
+  piping from :program:`git` to :program:`clang-tidy-diff.py`, where slashes
+  will now be automatically normalized.
 
 New checks
 ^^^^^^^^^^
