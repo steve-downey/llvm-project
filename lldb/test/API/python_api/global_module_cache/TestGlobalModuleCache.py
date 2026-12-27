@@ -12,7 +12,7 @@ import shutil
 import time
 
 
-@skipIfWasm  # modules carry no build ID to cache on
+@requireNotWasm("modules carry no build ID to cache on")
 class GlobalModuleCacheTestCase(TestBase):
     SHARED_BUILD_TESTCASE = False
     # NO_DEBUG_INFO_TESTCASE = True
@@ -87,7 +87,7 @@ class GlobalModuleCacheTestCase(TestBase):
         self.copy_to_main(one_print_path, main_c_path)
         self.build(dictionary={"C_SOURCES": main_c_path, "EXE": "a.out"})
 
-        (target, process, thread, bkpt) = lldbutil.run_to_source_breakpoint(
+        target, process, thread, bkpt = lldbutil.run_to_source_breakpoint(
             self, "// break here", main_filespec
         )
 

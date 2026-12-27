@@ -2,7 +2,6 @@
 Test that the lldb driver's batch mode works correctly.
 """
 
-
 import lldb
 import subprocess
 from lldbsuite.test.decorators import *
@@ -11,7 +10,7 @@ from lldbsuite.test import lldbutil
 from lldbsuite.test.lldbpexpect import PExpectTest
 
 
-@skipIfWasm  # driver cannot launch a Wasm inferior
+@requireNotWasm("driver cannot launch a Wasm inferior")
 class DriverBatchModeTest(PExpectTest):
     source = "main.c"
 

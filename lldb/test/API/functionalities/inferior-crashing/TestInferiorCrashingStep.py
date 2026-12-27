@@ -1,6 +1,5 @@
 """Test that lldb steps correctly after the inferior has crashed."""
 
-
 import lldb
 from lldbsuite.test import lldbutil
 from lldbsuite.test import lldbplatformutil
@@ -8,7 +7,7 @@ from lldbsuite.test.decorators import *
 from lldbsuite.test.lldbtest import *
 
 
-@skipIfWasm  # wasm has no memory-protection faults/signals
+@requireNotWasm("wasm has no memory-protection faults/signals")
 class CrashingInferiorStepTestCase(TestBase):
     @expectedFailureAll(oslist=["windows"], bugnumber="llvm.org/pr24778")
     @expectedFailureNetBSD

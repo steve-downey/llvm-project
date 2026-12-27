@@ -12,7 +12,7 @@ file_index = 0
 class TestExpeditedThreadPCs(TestBase):
     NO_DEBUG_INFO_TESTCASE = True
 
-    @skipUnlessDarwin
+    @requireDarwin
     def test_expedited_thread_pcs(self):
         TestBase.setUp(self)
 
@@ -33,7 +33,7 @@ class TestExpeditedThreadPCs(TestBase):
 
         self.source = "main.cpp"
         self.build()
-        (target, process, thread, bkpt) = lldbutil.run_to_source_breakpoint(
+        target, process, thread, bkpt = lldbutil.run_to_source_breakpoint(
             self,
             "break here",
             lldb.SBFileSpec(self.source, False),

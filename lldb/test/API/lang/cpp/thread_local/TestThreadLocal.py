@@ -7,7 +7,7 @@ from lldbsuite.test import lldbutil
 from lldbsuite.test import lldbtest
 
 
-@skipIfWasm  # checks the platform-specific TLS-uninitialized error, N/A to wasm
+@requireNotWasm("checks the platform-specific TLS-uninitialized error, N/A to wasm")
 class PlatformProcessCrashInfoTestCase(TestBase):
     @expectedFailureAll(oslist=["windows", "linux", "freebsd", "netbsd"])
     @skipIfDarwin  # rdar://120795095
@@ -17,7 +17,7 @@ class PlatformProcessCrashInfoTestCase(TestBase):
         self.build()
         exe = self.getBuildArtifact("a.out")
 
-        (target, process, _, _) = lldbutil.run_to_source_breakpoint(
+        target, process, _, _ = lldbutil.run_to_source_breakpoint(
             self, "Set breakpoint here", lldb.SBFileSpec("main.cpp")
         )
         self.expect_expr("tl_local_int + 1", result_type="int", result_value="323")

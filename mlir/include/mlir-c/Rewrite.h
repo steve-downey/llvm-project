@@ -78,8 +78,8 @@ mlirRewriterBaseGetContext(MlirRewriterBase rewriter);
 //===----------------------------------------------------------------------===//
 
 // These do not include functions using Block::iterator or Region::iterator, as
-// they are not exposed by the C API yet. Similarly for methods using
-// `InsertPoint` directly.
+// they are not exposed by the C API yet. `InsertPoint` is exposed as
+// `MlirRewriterBaseInsertPoint` below.
 
 /// Reset the insertion point to no location.  Creating an operation without a
 /// set insertion point is an error, but this can still be useful when the
@@ -132,6 +132,25 @@ mlirRewriterBaseGetBlock(MlirRewriterBase rewriter);
 // if the current insertion point is at the end of the block.
 MLIR_CAPI_EXPORTED MlirOperation
 mlirRewriterBaseGetOperationAfterInsertion(MlirRewriterBase rewriter);
+
+/// A saved insertion point: a (block, operationAfter) pair. `operationAfter` is
+/// the operation that subsequent insertions go before. If `operationAfter` is
+/// null, the insertion point is at the end of `block`. If `block` is null, the
+/// insertion point is not set (cleared).
+typedef struct MlirRewriterBaseInsertPoint {
+  MlirBlock block;
+  MlirOperation operationAfter;
+} MlirRewriterBaseInsertPoint;
+
+/// Returns the current insertion point of the rewriter so that it can be
+/// restored later with mlirRewriterBaseRestoreInsertionPoint.
+MLIR_CAPI_EXPORTED MlirRewriterBaseInsertPoint
+mlirRewriterBaseSaveInsertionPoint(MlirRewriterBase rewriter);
+
+/// Restores a previously saved insertion point.
+MLIR_CAPI_EXPORTED void
+mlirRewriterBaseRestoreInsertionPoint(MlirRewriterBase rewriter,
+                                      MlirRewriterBaseInsertPoint insertPoint);
 
 //===----------------------------------------------------------------------===//
 /// Block and operation creation/insertion/cloning
@@ -328,6 +347,19 @@ mlirIRRewriterCreateFromOp(MlirOperation op);
 /// Takes an IRRewriter owned by the caller and destroys it. It is the
 /// responsibility of the user to only pass an IRRewriter class.
 MLIR_CAPI_EXPORTED void mlirIRRewriterDestroy(MlirRewriterBase rewriter);
+
+//===----------------------------------------------------------------------===//
+/// Dialect constant materialization API
+//===----------------------------------------------------------------------===//
+
+/// Materializes a constant for the given attribute `value` and `type` using the
+/// dialect's `materializeConstant` hook. The operation is created with the
+/// given rewriter (used as an OpBuilder) at its current insertion point,
+/// without changing that insertion point. Returns a null operation if the
+/// dialect does not support materializing the given constant.
+MLIR_CAPI_EXPORTED MlirOperation mlirDialectMaterializeConstant(
+    MlirDialect dialect, MlirRewriterBase rewriter, MlirAttribute value,
+    MlirType type, MlirLocation loc);
 
 //===----------------------------------------------------------------------===//
 /// FrozenRewritePatternSet API
@@ -849,6 +881,14 @@ MLIR_CAPI_EXPORTED MlirOperation mlirPDLValueAsOperation(MlirPDLValue value);
 /// Return a null value if the cast fails, just like llvm::dyn_cast.
 MLIR_CAPI_EXPORTED MlirAttribute mlirPDLValueAsAttribute(MlirPDLValue value);
 
+/// Cast the MlirPDLValue to an MlirBlock.
+/// Return a null block if the cast fails, just like llvm::dyn_cast.
+MLIR_CAPI_EXPORTED MlirBlock mlirPDLValueAsBlock(MlirPDLValue value);
+
+/// Cast the MlirPDLValue to an MlirRegion.
+/// Return a null region if the cast fails, just like llvm::dyn_cast.
+MLIR_CAPI_EXPORTED MlirRegion mlirPDLValueAsRegion(MlirPDLValue value);
+
 /// Push the MlirValue into the given MlirPDLResultList.
 MLIR_CAPI_EXPORTED void
 mlirPDLResultListPushBackValue(MlirPDLResultList results, MlirValue value);
@@ -866,6 +906,14 @@ mlirPDLResultListPushBackOperation(MlirPDLResultList results,
 MLIR_CAPI_EXPORTED void
 mlirPDLResultListPushBackAttribute(MlirPDLResultList results,
                                    MlirAttribute value);
+
+/// Push the MlirBlock into the given MlirPDLResultList.
+MLIR_CAPI_EXPORTED void
+mlirPDLResultListPushBackBlock(MlirPDLResultList results, MlirBlock value);
+
+/// Push the MlirRegion into the given MlirPDLResultList.
+MLIR_CAPI_EXPORTED void
+mlirPDLResultListPushBackRegion(MlirPDLResultList results, MlirRegion value);
 
 /// This function type is used as callbacks for PDL native rewrite functions.
 /// Input values can be accessed by `values` with its size `nValues`;

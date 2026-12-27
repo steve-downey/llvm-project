@@ -38,7 +38,7 @@ static mlir::LowerToLLVMOptions MakeLowerOptions(mlir::ModuleOp module) {
   auto options = mlir::LowerToLLVMOptions(module.getContext());
   auto llvmDL = llvm::DataLayout(dataLayoutString);
   if (llvmDL.getPointerSizeInBits(0) == 32) {
-    // FIXME: Should translateDataLayout in the MLIR layer be doing this?
+    // FIXME: Should importDataLayout in the MLIR layer be doing this?
     options.overrideIndexBitwidth(32);
   }
   options.dataLayout = llvmDL;
@@ -132,6 +132,12 @@ LLVMTypeConverter::LLVMTypeConverter(mlir::ModuleOp module, bool applyTBAA,
   addConversion([&](fir::ShapeShiftType shapeShift) {
     mlir::Type i64Ty = mlir::IntegerType::get(&getContext(), 64);
     llvm::SmallVector<mlir::Type> members(shapeShift.getRank(), i64Ty);
+    return mlir::LLVM::LLVMStructType::getLiteral(&getContext(), members,
+                                                  /*isPacked=*/false);
+  });
+  addConversion([&](fir::ShiftType shift) {
+    mlir::Type i64Ty = mlir::IntegerType::get(&getContext(), 64);
+    llvm::SmallVector<mlir::Type> members(shift.getRank(), i64Ty);
     return mlir::LLVM::LLVMStructType::getLiteral(&getContext(), members,
                                                   /*isPacked=*/false);
   });

@@ -1086,9 +1086,6 @@ protected:
   void DoExecute(llvm::StringRef raw_command_line,
                  CommandReturnObject &result) override {
     ScriptInterpreter *scripter = GetDebugger().GetScriptInterpreter();
-
-    m_interpreter.IncreaseCommandUsage(*this);
-
     Status error;
 
     result.SetStatus(eReturnStatusInvalid);
@@ -1949,6 +1946,7 @@ public:
               Status::FromErrorStringWithFormatv("Argument definition element "
                                                  "{0} is not an array",
                                                  counter);
+          return false;
         }
         
         args_array->ForEach(args_adder);

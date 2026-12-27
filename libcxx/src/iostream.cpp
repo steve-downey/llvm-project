@@ -79,7 +79,7 @@ void switch_to_unsync_stream(FILE* stdstream,
 #define CHAR_MANGLING_wchar_t "_W"
 #define CHAR_MANGLING(CharT) CHAR_MANGLING_##CharT
 
-#ifdef _LIBCPP_COMPILER_CLANG_BASED
+#if _LIBCPP_COMPILER_CLANG_BASED
 #  define STRING_DATA_CONSTINIT constinit
 #else
 #  define STRING_DATA_CONSTINIT
@@ -129,7 +129,7 @@ STREAM(basic_ostream, __stdoutbuf, unsync_buffer, wchar_t, wclog);
 // the standard streams, otherwise it may not be alive during program termination
 // when we flush the streams.
 static void force_locale_initialization() {
-#if defined(_LIBCPP_MSVCRT_LIKE)
+#ifdef _WIN32
   static bool once = []() {
     auto loc = __locale::__newlocale(_LIBCPP_ALL_MASK, "C", 0);
     {

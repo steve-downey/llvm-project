@@ -30,12 +30,8 @@ public:
   void writeGotHeader(uint8_t *buf) const override;
   void writePlt(uint8_t *buf, const Symbol &sym,
                 uint64_t pltEntryAddr) const override;
-  template <class ELFT, class RelTy>
-  void scanSectionImpl(InputSectionBase &sec, Relocs<RelTy> rels,
-                       unsigned shard);
-  void scanSection(InputSectionBase &sec, unsigned shard) override {
-    elf::scanSection1<SPARCV9, ELF64BE>(*this, sec, shard);
-  }
+  void scanSectionImpl(InputSection &sec, ArrayRef<Elf_Rela> rels,
+                       unsigned shard) override;
   void relocate(uint8_t *loc, const Relocation &rel,
                 uint64_t val) const override;
 };
@@ -47,6 +43,7 @@ SPARCV9::SPARCV9(Ctx &ctx) : TargetInfo(ctx) {
   pltRel = R_SPARC_JMP_SLOT;
   relativeRel = R_SPARC_RELATIVE;
   symbolicRel = R_SPARC_64;
+  tlsGotRel = R_SPARC_TLS_TPOFF64;
   gotHeaderEntriesNum = 1;
   pltEntrySize = 32;
   pltHeaderSize = 4 * pltEntrySize;
@@ -72,6 +69,9 @@ RelExpr SPARCV9::getRelExpr(RelType type, const Symbol &s,
     return R_ABS;
   case R_SPARC_DISP32:
     return R_PC;
+  case R_SPARC_TLS_DTPOFF32:
+  case R_SPARC_TLS_DTPOFF64:
+    return R_DTPREL;
   case R_SPARC_NONE:
     return R_NONE;
   default:
@@ -91,31 +91,37 @@ int64_t SPARCV9::getImplicitAddend(const uint8_t *buf, RelType type) const {
   switch (type) {
   case R_SPARC_64:
   case R_SPARC_GLOB_DAT:
+  case R_SPARC_RELATIVE:
+  case R_SPARC_TLS_TPOFF64:
     return read64be(buf);
+  case R_SPARC_JMP_SLOT:
+  case R_SPARC_NONE:
+    // These relocations are defined as not having an implicit addend.
+    return 0;
   default:
     InternalErr(ctx, buf) << "cannot read addend for relocation " << type;
     return 0;
   }
 }
 
-template <class ELFT, class RelTy>
-void SPARCV9::scanSectionImpl(InputSectionBase &sec, Relocs<RelTy> rels,
+void SPARCV9::scanSectionImpl(InputSection &sec, ArrayRef<Elf_Rela> rels,
                               unsigned shard) {
   RelocScan rs(ctx, &sec, shard);
   sec.relocations.reserve(rels.size());
   for (auto it = rels.begin(); it != rels.end(); ++it) {
-    const RelTy &rel = *it;
+    const Elf_Rela &rel = *it;
     uint32_t symIdx = rel.getSymbol(false);
-    Symbol &sym = sec.getFile<ELFT>()->getSymbol(symIdx);
+    Symbol &sym = sec.file->getSymbol(symIdx);
     uint64_t offset = rel.r_offset;
     RelType type = rel.getType(false);
     if (sym.isUndefined() && symIdx != 0 &&
         rs.maybeReportUndefined(cast<Undefined>(sym), offset))
       continue;
-    int64_t addend = rs.getAddend<ELFT>(rel, type);
+    int64_t addend = rel.r_addend;
     RelExpr expr;
     switch (type) {
     case R_SPARC_NONE:
+    case R_SPARC_TLS_IE_ADD:
       continue;
 
     // Absolute relocations:
@@ -126,6 +132,7 @@ void SPARCV9::scanSectionImpl(InputSectionBase &sec, Relocs<RelTy> rels,
     case R_SPARC_UA32:
     case R_SPARC_64:
     case R_SPARC_UA64:
+    case R_SPARC_H34:
     case R_SPARC_H44:
     case R_SPARC_M44:
     case R_SPARC_L44:
@@ -133,14 +140,21 @@ void SPARCV9::scanSectionImpl(InputSectionBase &sec, Relocs<RelTy> rels,
     case R_SPARC_HM10:
     case R_SPARC_LM22:
     case R_SPARC_HI22:
+    case R_SPARC_22:
     case R_SPARC_13:
+    case R_SPARC_11:
+    case R_SPARC_10:
+    case R_SPARC_7:
+    case R_SPARC_6:
+    case R_SPARC_5:
     case R_SPARC_LO10:
     case R_SPARC_HIX22:
     case R_SPARC_LOX10:
       expr = R_ABS;
       break;
 
-    // PLT-generating relocations:
+    // PLT-generating relocations. R_SPARC_WDISP30 is only used by call.
+    case R_SPARC_WDISP30:
     case R_SPARC_WPLT30:
       rs.processR_PLT_PC(type, offset, addend, sym);
       continue;
@@ -152,10 +166,13 @@ void SPARCV9::scanSectionImpl(InputSectionBase &sec, Relocs<RelTy> rels,
     case R_SPARC_DISP64:
     case R_SPARC_PC10:
     case R_SPARC_PC22:
+    case R_SPARC_PC_HH22:
+    case R_SPARC_PC_HM10:
+    case R_SPARC_PC_LM22:
+    case R_SPARC_WDISP10:
     case R_SPARC_WDISP16:
     case R_SPARC_WDISP19:
     case R_SPARC_WDISP22:
-    case R_SPARC_WDISP30:
       rs.processR_PC(type, offset, addend, sym);
       continue;
 
@@ -166,6 +183,20 @@ void SPARCV9::scanSectionImpl(InputSectionBase &sec, Relocs<RelTy> rels,
       expr = R_GOT_OFF;
       break;
 
+    // Optimize the GOT load to an add of the symbol's GOT-relative address if
+    // applicable. Exclude absolute symbol, which can be arbitrarily far. %l7
+    // points at .got, which must be retained.
+    case R_SPARC_GOTDATA_OP_HIX22:
+    case R_SPARC_GOTDATA_OP_LOX10:
+    case R_SPARC_GOTDATA_OP:
+      if (sym.isPreemptible || isAbsolute(sym)) {
+        expr = R_GOT_OFF;
+      } else {
+        ctx.in.got->hasGotOffRel.store(true, std::memory_order_relaxed);
+        expr = R_GOTREL;
+      }
+      break;
+
     // TLS LE relocations:
     case R_SPARC_TLS_LE_HIX22:
     case R_SPARC_TLS_LE_LOX10:
@@ -174,7 +205,26 @@ void SPARCV9::scanSectionImpl(InputSectionBase &sec, Relocs<RelTy> rels,
       expr = R_TPREL;
       break;
 
+    // TLS IE relocations. In an executable, a non-preemptible symbol is
+    // optimized to Local Exec: the add becomes an xor and the load becomes a
+    // register move.
+    case R_SPARC_TLS_IE_HI22:
+    case R_SPARC_TLS_IE_LO10:
+      rs.handleTlsIe(R_GOT_OFF, type, offset, addend, sym);
+      continue;
+    case R_SPARC_TLS_IE_LD:
+    case R_SPARC_TLS_IE_LDX:
+      if (!ctx.arg.shared && !sym.isPreemptible)
+        sec.addReloc({R_TPREL, type, offset, addend, &sym});
+      continue;
+
     default:
+      // R_SPARC_OLO10 holds a secondary addend in the upper 24 bits of the
+      // type field. Keep the whole field so that relocate() can apply it.
+      if ((type & 0xff) == R_SPARC_OLO10) {
+        expr = R_ABS;
+        break;
+      }
       Err(ctx) << getErrorLoc(ctx, sec.content().data() + offset)
                << "unknown relocation (" << type.v << ") against symbol "
                << &sym;
@@ -201,7 +251,12 @@ void SPARCV9::relocate(uint8_t *loc, const Relocation &rel,
   case R_SPARC_32:
   case R_SPARC_UA32:
     // V-word32
-    checkUInt(ctx, loc, val, 32, rel);
+    checkIntUInt(ctx, loc, val, 32, rel);
+    write32be(loc, val);
+    break;
+  case R_SPARC_TLS_DTPOFF32:
+    // V-word32
+    checkInt(ctx, loc, val, 32, rel);
     write32be(loc, val);
     break;
   case R_SPARC_DISP8:
@@ -227,13 +282,38 @@ void SPARCV9::relocate(uint8_t *loc, const Relocation &rel,
     break;
   case R_SPARC_22:
     // V-imm22
-    checkUInt(ctx, loc, val, 22, rel);
+    checkIntUInt(ctx, loc, val, 22, rel);
     write32be(loc, (read32be(loc) & ~0x003fffff) | (val & 0x003fffff));
     break;
   case R_SPARC_13:
     // V-simm13
     checkIntUInt(ctx, loc, val, 13, rel);
     write32be(loc, (read32be(loc) & ~0x00001fff) | (val & 0x00001fff));
+    break;
+  case R_SPARC_11:
+    // V-simm11
+    checkIntUInt(ctx, loc, val, 11, rel);
+    write32be(loc, (read32be(loc) & ~0x000007ff) | (val & 0x000007ff));
+    break;
+  case R_SPARC_10:
+    // V-simm10
+    checkIntUInt(ctx, loc, val, 10, rel);
+    write32be(loc, (read32be(loc) & ~0x000003ff) | (val & 0x000003ff));
+    break;
+  case R_SPARC_7:
+    // V-imm7
+    checkIntUInt(ctx, loc, val, 7, rel);
+    write32be(loc, (read32be(loc) & ~0x0000007f) | (val & 0x0000007f));
+    break;
+  case R_SPARC_6:
+    // V-imm6
+    checkIntUInt(ctx, loc, val, 6, rel);
+    write32be(loc, (read32be(loc) & ~0x0000003f) | (val & 0x0000003f));
+    break;
+  case R_SPARC_5:
+    // V-imm5
+    checkIntUInt(ctx, loc, val, 5, rel);
+    write32be(loc, (read32be(loc) & ~0x0000001f) | (val & 0x0000001f));
     break;
   case R_SPARC_GOT13:
     // V-simm13
@@ -242,6 +322,7 @@ void SPARCV9::relocate(uint8_t *loc, const Relocation &rel,
     break;
   case R_SPARC_GOT22:
   case R_SPARC_LM22:
+  case R_SPARC_PC_LM22:
     // T-imm22
     write32be(loc, (read32be(loc) & ~0x003fffff) | ((val >> 10) & 0x003fffff));
     break;
@@ -272,6 +353,14 @@ void SPARCV9::relocate(uint8_t *loc, const Relocation &rel,
                        (((val >> 2) & 0x0000c000) << 6) |
                        ((val >> 2) & 0x00003fff));
     break;
+  case R_SPARC_WDISP10:
+    // V-d2/disp8. cbcond holds a 10-bit word displacement, so the reach is
+    // 12 bits.
+    checkInt(ctx, loc, val, 12, rel);
+    write32be(loc, (read32be(loc) & ~0x00181fe0) |
+                       (((val >> 2) & 0x00000300) << 11) |
+                       (((val >> 2) & 0x000000ff) << 5));
+    break;
   case R_SPARC_GOT10:
   case R_SPARC_PC10:
     // T-simm10
@@ -284,16 +373,24 @@ void SPARCV9::relocate(uint8_t *loc, const Relocation &rel,
   case R_SPARC_64:
   case R_SPARC_DISP64:
   case R_SPARC_UA64:
+  case R_SPARC_TLS_DTPOFF64:
     // V-xword64
     write64be(loc, val);
     break;
   case R_SPARC_HH22:
+  case R_SPARC_PC_HH22:
     // V-imm22
     write32be(loc, (read32be(loc) & ~0x003fffff) | ((val >> 42) & 0x003fffff));
     break;
   case R_SPARC_HM10:
+  case R_SPARC_PC_HM10:
     // T-simm13
     write32be(loc, (read32be(loc) & ~0x000003ff) | ((val >> 32) & 0x000003ff));
+    break;
+  case R_SPARC_H34:
+    // V-imm22
+    checkUInt(ctx, loc, val, 34, rel);
+    write32be(loc, (read32be(loc) & ~0x003fffff) | ((val >> 12) & 0x003fffff));
     break;
   case R_SPARC_H44:
     // V-imm22
@@ -322,7 +419,57 @@ void SPARCV9::relocate(uint8_t *loc, const Relocation &rel,
     // T-simm13
     write32be(loc, (read32be(loc) & ~0x00001fff) | (val & 0x000003ff) | 0x1C00);
     break;
+  case R_SPARC_GOTDATA_OP_HIX22: {
+    // V-imm22. sethi encodes the complement of a negative value, which the
+    // paired xor undoes, so the encodable range is 33 bits.
+    checkInt(ctx, loc, val, 33, rel);
+    uint64_t v = int64_t(val) < 0 ? ~val : val;
+    write32be(loc, (read32be(loc) & ~0x003fffff) | ((v >> 10) & 0x003fffff));
+    break;
+  }
+  case R_SPARC_GOTDATA_OP_LOX10:
+    // T-simm13. Only a negative value needs the sign extension bits.
+    write32be(loc, (read32be(loc) & ~0x00001fff) | (val & 0x000003ff) |
+                       (int64_t(val) < 0 ? 0x1c00 : 0));
+    break;
+  case R_SPARC_GOTDATA_OP:
+    // ldx [%rs1 + %rs2], %rd -> add %rs1, %rs2, %rd
+    if (rel.expr == R_GOTREL)
+      write32be(loc, (read32be(loc) & 0x3e07c01f) | 0x80000000);
+    break;
+  case R_SPARC_TLS_IE_HI22: {
+    // T-imm22. Local Exec encodes the complement, as R_SPARC_TLS_LE_HIX22 does.
+    uint64_t v = rel.expr == R_TPREL ? ~val : val;
+    write32be(loc, (read32be(loc) & ~0x003fffff) | ((v >> 10) & 0x003fffff));
+    break;
+  }
+  case R_SPARC_TLS_IE_LO10:
+    if (rel.expr == R_TPREL)
+      // add %rs1, imm, %rd -> xor %rs1, imm, %rd, T-simm13.
+      write32be(loc, (read32be(loc) & ~0x00001fff) | 0x80182000 |
+                         (val & 0x000003ff) | 0x1c00);
+    else
+      // T-simm10
+      write32be(loc, (read32be(loc) & ~0x000003ff) | (val & 0x000003ff));
+    break;
+  case R_SPARC_TLS_IE_LD:
+  case R_SPARC_TLS_IE_LDX: {
+    // ld/ldx [%rs1 + %rs2], %rd -> mov %rs2, %rd, or nop if the move is
+    // redundant. Only reached when the sequence is optimized to Local Exec.
+    uint32_t insn = read32be(loc);
+    write32be(loc, ((insn >> 25) & 0x1f) == (insn & 0x1f)
+                       ? 0x01000000
+                       : 0x80100000 | (insn & 0x3e00001f));
+    break;
+  }
   default:
+    if ((rel.type & 0xff) == R_SPARC_OLO10) {
+      // T-simm13. The low 10 bits of S + A plus the secondary addend.
+      int64_t v = (val & 0x3ff) + SignExtend64<24>(rel.type >> 8);
+      checkInt(ctx, loc, v, 13, rel);
+      write32be(loc, (read32be(loc) & ~0x00001fff) | (v & 0x00001fff));
+      break;
+    }
     llvm_unreachable("unknown relocation");
   }
 }
